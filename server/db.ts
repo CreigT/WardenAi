@@ -1,11 +1,14 @@
 /**
  * WardenAI database layer.
- * File-backed for local/demo use; Vercel uses /tmp and is intentionally ephemeral.
- * Replace this layer with Postgres/Neon/Turso before storing real tenant state.
+ * State is persisted to a durable local SQLite file (see ./store.ts, O-7):
+ * WARDEN_DB_PATH, default <cwd>/data/warden.sqlite. Production refuses /tmp or
+ * an unwritable path. A hosted database (Postgres/Neon/Turso) is still needed
+ * before multi-instance or serverless tenant use.
  */
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { chooseDbPath, isProduction, LEGACY_JSON_FILENAME, loadSqlite, openSqliteStore, type DocumentStore } from './store';
 import type {
   User,
   Organization,
@@ -35,8 +38,10 @@ interface DatabaseSchema {
   user_passwords: Record<string, string>;
 }
 
-const DATA_DIR = process.env.VERCEL ? '/tmp' : path.join(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'warden-data.json');
+// Legacy JSON location, read once to migrate existing local dev data into SQLite.
+const LEGACY_DB_FILE = path.join(process.cwd(), 'data', LEGACY_JSON_FILENAME);
+let DB_FILE = LEGACY_DB_FILE;
+let store: DocumentStore | null = null;
 const PBKDF2_ITERATIONS = 210_000;
 
 let dbState: DatabaseSchema | null = null;
@@ -232,39 +237,78 @@ function getInitialSeedData(): DatabaseSchema {
   };
 }
 
+function readLegacyJson(file: string): DatabaseSchema | null {
+  try {
+    if (!fs.existsSync(file)) return null;
+    return JSON.parse(fs.readFileSync(file, 'utf-8'));
+  } catch (err) {
+    console.error(`⚠️ [Warden DB] Could not read legacy state ${file}:`, err);
+    return null;
+  }
+}
+
 export function initDb(): DatabaseSchema {
   if (dbState) return dbState;
 
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-
-  if (fs.existsSync(DB_FILE)) {
+  const dbPath = chooseDbPath();
+  if (loadSqlite()) {
+    store = openSqliteStore(dbPath);
+    let loaded: DatabaseSchema | null = null;
     try {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      dbState = JSON.parse(raw);
-      console.log(`⚡ [Warden DB] Loaded state from ${DB_FILE}`);
-      return dbState!;
+      loaded = store.load() as DatabaseSchema | null;
     } catch (err) {
+      if (isProduction()) throw new Error(`[Warden DB] Could not read ${dbPath}: ${String(err)}`);
       console.error('⚠️ [Warden DB] Could not load state; reinitializing demo seed:', err);
     }
+    if (loaded) {
+      dbState = loaded;
+      console.log(`⚡ [Warden DB] Loaded state from ${dbPath}`);
+      return dbState;
+    }
+    const legacy = readLegacyJson(LEGACY_DB_FILE);
+    dbState = legacy ?? getInitialSeedData();
+    saveDbSync();
+    console.log(legacy
+      ? `✨ [Warden DB] Migrated ${LEGACY_DB_FILE} into ${dbPath} (legacy file left in place).`
+      : `✨ [Warden DB] Initialized durable SQLite store at ${dbPath}.`);
+    return dbState;
   }
 
+  // node:sqlite unavailable (Node < 22.13): production refuses; dev keeps the JSON file.
+  if (isProduction()) {
+    throw new Error('[Warden DB] node:sqlite is unavailable; production needs Node 22.13+ for the durable store');
+  }
+  DB_FILE = path.join(path.dirname(dbPath), LEGACY_JSON_FILENAME);
+  if (!fs.existsSync(path.dirname(DB_FILE))) fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+  const existing = readLegacyJson(DB_FILE);
+  if (existing) {
+    dbState = existing;
+    console.log(`⚡ [Warden DB] Loaded state from ${DB_FILE}`);
+    return dbState;
+  }
   dbState = getInitialSeedData();
   saveDbSync();
-  console.log(process.env.VERCEL
-    ? '⚠️ [Warden DB] Using /tmp ephemeral Vercel storage. Configure a durable database before real tenant use.'
-    : '✨ [Warden DB] Initialized local demo database.');
+  console.warn(`⚠️ [Warden DB] node:sqlite unavailable; using dev-only JSON file ${DB_FILE}.`);
   return dbState;
 }
 
 function saveDbSync(): void {
   if (!dbState) return;
   try {
+    if (store) {
+      store.save(dbState);
+      return;
+    }
     const tempFile = `${DB_FILE}.tmp.${Date.now()}`;
     fs.writeFileSync(tempFile, JSON.stringify(dbState, null, 2), 'utf-8');
     fs.renameSync(tempFile, DB_FILE);
   } catch (err) {
     console.error('❌ [Warden DB] Error saving state:', err);
   }
+}
+
+export function getDbPath(): string | null {
+  return store ? store.path : dbState ? DB_FILE : null;
 }
 
 export function saveDb(): Promise<void> {

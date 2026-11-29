@@ -8,6 +8,7 @@ import express from 'express';
 process.env.VERCEL = '1';
 process.env.JWT_SECRET = 'test-warden-jwt-secret-32chars-min!!';
 process.env.NODE_ENV = 'test';
+process.env.WARDEN_DB_PATH = `${fs.mkdtempSync('/tmp/warden-terminate-test-')}/warden.sqlite`;
 
 const dbFile = '/tmp/warden-data.json';
 try {

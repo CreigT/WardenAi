@@ -23,7 +23,7 @@ WardenAI decides what autonomous agents may do, requires human approval for sens
 - Deny-by-default for unlisted tools. Explicit allowlist + forced REVIEW for sensitive actions (e.g. gmail.send).
 - API keys are developer-scoped and cannot perform owner/admin approvals.
 - All security-relevant events (admit, review, execute, kill) are written to the audit log.
-- Current limitation: file-backed store is ephemeral on Vercel. Do not use for real tenant data until replaced.
+- Store: a durable local SQLite file (`WARDEN_DB_PATH`, default `./data/warden.sqlite`). Production refuses to start if the path is under `/tmp` or not writable. It's single-instance; a hosted database is still needed for serverless or multi-instance tenant use.
 
 ## VERIFY
 
@@ -121,6 +121,7 @@ DEMO_ADMIN_PASSWORD=a strong unique password
 DEMO_DEV_PASSWORD=a strong unique password
 APP_URL=https://your-domain.example
 NODE_ENV=production
+WARDEN_DB_PATH=/var/lib/warden/warden.sqlite   # durable, writable, not under /tmp
 ```
 
 For the Gmail gateway:
@@ -135,9 +136,11 @@ Optional/future integrations use their own server-side secrets such as Stripe cr
 
 `vercel.json` builds the Vite frontend and `api/[...path].ts` exports the Express API as a Vercel Function.
 
-Important: the current demo database is file-backed. On Vercel it uses `/tmp`, which is **ephemeral**. This is sufficient for UI/API validation but is not acceptable for real tenant identity, policy, approval, or audit persistence.
+Important: state is stored in a local SQLite file at `WARDEN_DB_PATH` (default `./data/warden.sqlite`, using Node's built-in `node:sqlite`, Node 22.13+). It no longer falls back to `/tmp`. With `NODE_ENV=production` the server **refuses to start** if that path is under `/tmp` (or the OS temp dir) or isn't writable. On Vercel the only writable path is `/tmp`, so a production Vercel deployment will refuse to start until a hosted database replaces this layer. That's intentional: it fails closed instead of silently losing audit and kill state.
 
-Before production customer use, replace the file layer with a durable database such as Postgres/Neon/Turso and move long-lived OAuth credentials to an encrypted secret/credential store.
+Outside production, an unwritable default path falls back to a dev-only temp file with a warning, and an existing `data/warden-data.json` from older versions is migrated into SQLite once (the JSON file is left in place).
+
+Before production customer use on serverless or multiple instances, replace this layer with a hosted database such as Postgres/Neon/Turso and move long-lived OAuth credentials to an encrypted secret/credential store.
 
 ## Current production boundary
 

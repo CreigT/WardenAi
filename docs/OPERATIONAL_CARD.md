@@ -22,7 +22,7 @@ Kill: POST /api/v1/sessions/:sessionId/terminate or POST /api/v1/agents/:agentId
 - Live gateway: Gmail (search/list/read allowed by policy; send forced to REVIEW)
 - Credentials: GMAIL_ACCESS_TOKEN read only by server; never returned to agents
 - API keys: developer-scoped; cannot approve REVIEW actions
-- Database: file-backed (ephemeral on Vercel /tmp). Not suitable for real tenant data or durable audit.
+- Database: durable local SQLite file (`WARDEN_DB_PATH`, default `./data/warden.sqlite`, `server/store.ts`). Production refuses a `/tmp` or unwritable path (`server/durableStore.test.ts`). Single-instance only; a hosted database is still required for serverless (Vercel) or multi-instance tenant use.
 
 ## Explicit Non-Goals (current)
 - Does not automatically intercept external agents or tools

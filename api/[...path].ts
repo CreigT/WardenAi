@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { initDb } from '../server/db';
+import { initDb, getDbPath } from '../server/db';
 import { controlPlaneRouter } from '../server/controlPlaneRoutes';
 import { apiRouter } from '../server/routes';
 import { hybridCryptoRouter } from '../server/hybridCryptoRoutes';
@@ -17,7 +17,7 @@ app.use((req, res, next) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
-app.get('/api/health', (_req, res) => res.json({ status: 'operational', service: 'WardenAI Zero-Trust Control Plane for Autonomous Agents', company: 'Creignificent LLC', enforcement_flow: 'Agent → WardenAI → Policy Decision → Human Review if Needed → Real Tool Execution → Audit Log', persistence: process.env.VERCEL ? 'ephemeral-/tmp' : 'local-file', hybrid_crypto: process.env.WARDEN_HYBRID_CRYPTO_ENABLED === 'true' ? 'enabled' : 'disabled', timestamp: new Date().toISOString() }));
+app.get('/api/health', (_req, res) => res.json({ status: 'operational', service: 'WardenAI Zero-Trust Control Plane for Autonomous Agents', company: 'Creignificent LLC', enforcement_flow: 'Agent → WardenAI → Policy Decision → Human Review if Needed → Real Tool Execution → Audit Log', persistence: getDbPath()?.endsWith('.json') ? 'local-json-dev' : 'local-sqlite', hybrid_crypto: process.env.WARDEN_HYBRID_CRYPTO_ENABLED === 'true' ? 'enabled' : 'disabled', timestamp: new Date().toISOString() }));
 app.use('/api', hybridCryptoRouter);
 app.use('/api', controlPlaneRouter);
 app.use('/api', apiRouter);
