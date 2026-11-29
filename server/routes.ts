@@ -816,13 +816,34 @@ apiRouter.get('/v1/sessions/:sessionId', (req: Request, res: Response) => {
 });
 
 // KILL SWITCH API: Manual or Programmatic Termination
-apiRouter.post('/v1/sessions/:sessionId/terminate', async (req: Request, res: Response) => {
+apiRouter.post('/v1/sessions/:sessionId/terminate', requireAuth, requireRole(['owner', 'admin']), async (req: Request, res: Response) => {
   const { reason } = req.body as TerminateSessionRequest;
   const store = db.get();
   const session = store.sessions.find(s => s.id === req.params.sessionId);
 
   if (!session) {
     res.status(404).json({ error: 'Session not found' });
+    return;
+  }
+
+  const currentOrgId = req.auth?.organization?.id || req.auth?.apiKey?.organization_id;
+  if (!currentOrgId) {
+    res.status(401).json({ error: 'No active organization context found' });
+    return;
+  }
+  if (session.organization_id !== currentOrgId) {
+    logAuditEvent({
+      organization_id: currentOrgId,
+      user_id: req.auth?.user?.id,
+      user_email: req.auth?.user?.email,
+      session_id: session.id,
+      event_type: 'session.policy_violation',
+      decision: 'DENY',
+      reason: `Cross-tenant access attempt: authenticated for org ${currentOrgId}, tried to terminate session in org ${session.organization_id}`,
+      risk_level: 'critical',
+      metadata: { target_org: session.organization_id, target_session: session.id }
+    });
+    res.status(403).json({ error: 'Forbidden: Access denied to foreign organization resource' });
     return;
   }
 
