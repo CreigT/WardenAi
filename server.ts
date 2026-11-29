@@ -9,12 +9,14 @@ import path from 'path';
 import cors from 'cors';
 import { createServer as createViteServer } from 'vite';
 import { initDb } from './server/db';
+import { getJwtSecret } from './server/auth';
 import { apiRouter } from './server/routes';
 import { controlPlaneRouter } from './server/controlPlaneRoutes';
 import { opsGuardRouter } from './server/opsGuardRoutes';
 import { hybridCryptoRouter } from './server/hybridCryptoRoutes';
 
 async function startServer() {
+  getJwtSecret();
   initDb();
   const app = express();
   const PORT = Number(process.env.PORT || 3000);

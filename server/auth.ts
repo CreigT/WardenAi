@@ -8,7 +8,7 @@ import crypto from 'crypto';
 import { db, hashApiKey } from './db';
 import type { Organization, OrganizationMember, Role, AuditLog, AuditEventType, RiskLevel } from '../src/types';
 
-function getJwtSecret(): string {
+export function getJwtSecret(): string {
   const configured = process.env.JWT_SECRET;
   if (configured && configured.length >= 32) return configured;
   if (process.env.NODE_ENV === 'production') {
