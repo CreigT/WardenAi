@@ -1,14 +1,18 @@
 /**
  * WardenAI database layer.
- * State is persisted to a durable local SQLite file (see ./store.ts, O-7):
- * WARDEN_DB_PATH, default <cwd>/data/warden.sqlite. Production refuses /tmp or
- * an unwritable path. A hosted database (Postgres/Neon/Turso) is still needed
- * before multi-instance or serverless tenant use.
+ * Two backends (see ./store.ts chooseBackend):
+ * - Postgres (Neon or any Postgres), when DATABASE_URL is set: one row per
+ *   entity with versioned, field-merged writes (./pgStore.ts). Safe for more
+ *   than one instance. Call initDbAsync() at startup and refreshDb() per request.
+ * - Local SQLite (default outside production): WARDEN_DB_PATH, default
+ *   <cwd>/data/warden.sqlite. Single instance. Production refuses /tmp or an
+ *   unwritable path, and needs WARDEN_STORE=sqlite to run without DATABASE_URL.
  */
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { chooseDbPath, isProduction, LEGACY_JSON_FILENAME, loadSqlite, openSqliteStore, type DocumentStore } from './store';
+import { chooseBackend, chooseDbPath, isProduction, LEGACY_JSON_FILENAME, loadSqlite, openSqliteStore, type DocumentStore } from './store';
+import { PostgresEntityStore, validateDatabaseUrl, type CollectionSpec, type StateDoc } from './pgStore';
 import type {
   User,
   Organization,
@@ -46,6 +50,23 @@ const PBKDF2_ITERATIONS = 210_000;
 
 let dbState: DatabaseSchema | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
+let pgStore: PostgresEntityStore | null = null;
+let pgInit: Promise<DatabaseSchema> | null = null;
+
+export const COLLECTIONS: CollectionSpec[] = [
+  { name: 'users', kind: 'array' },
+  { name: 'organizations', kind: 'array' },
+  { name: 'members', kind: 'array' },
+  { name: 'projects', kind: 'array' },
+  { name: 'policies', kind: 'array' },
+  { name: 'sessions', kind: 'array', newestFirst: true },
+  { name: 'actions', kind: 'array', newestFirst: true },
+  { name: 'audit_logs', kind: 'array', newestFirst: true, appendOnly: true, memoryLimit: 2000 },
+  { name: 'api_keys', kind: 'array' },
+  { name: 'subscriptions', kind: 'array' },
+  { name: 'usage_records', kind: 'array' },
+  { name: 'user_passwords', kind: 'map' }
+];
 
 export function hashPassword(password: string, salt = crypto.randomBytes(16).toString('hex')): string {
   const hash = crypto.pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 64, 'sha512').toString('hex');
@@ -247,8 +268,56 @@ function readLegacyJson(file: string): DatabaseSchema | null {
   }
 }
 
+/**
+ * Async startup for every backend. With DATABASE_URL set this connects to
+ * Postgres, creates the table if needed, and loads (or seeds once) the state.
+ */
+export function initDbAsync(): Promise<DatabaseSchema> {
+  if (dbState) return Promise.resolve(dbState);
+  const backend = chooseBackend();
+  if (backend.kind === 'sqlite') return Promise.resolve(initDb());
+  if (!pgInit) {
+    pgInit = (async () => {
+      validateDatabaseUrl(backend.url, isProduction());
+      pgStore = await PostgresEntityStore.open(backend.url, COLLECTIONS);
+      const doc = await pgStore.loadOrSeed(() => getInitialSeedData() as unknown as StateDoc);
+      dbState = doc as unknown as DatabaseSchema;
+      console.log('⚡ [Warden DB] Loaded state from Postgres (DATABASE_URL).');
+      return dbState;
+    })().catch(err => {
+      pgInit = null;
+      throw err;
+    });
+  }
+  return pgInit;
+}
+
+/** Pulls changes made by other instances (Postgres only; no-op for SQLite). */
+export async function refreshDb(): Promise<void> {
+  if (!pgStore || !dbState) return;
+  await writeQueue;
+  await pgStore.refresh(dbState as unknown as StateDoc);
+}
+
+export function getBackendName(): 'postgres' | 'sqlite' | 'json-dev' {
+  if (pgStore) return 'postgres';
+  return store ? 'sqlite' : 'json-dev';
+}
+
+/** For tests: close the Postgres pool and forget in-memory state. */
+export async function closeDbForTests(): Promise<void> {
+  await writeQueue.catch(() => undefined);
+  if (pgStore) await pgStore.close();
+  pgStore = null;
+  pgInit = null;
+  dbState = null;
+}
+
 export function initDb(): DatabaseSchema {
   if (dbState) return dbState;
+  if (chooseBackend().kind === 'postgres') {
+    throw new Error('[Warden DB] DATABASE_URL is set: call await initDbAsync() at startup before using the database');
+  }
 
   const dbPath = chooseDbPath();
   if (loadSqlite()) {
@@ -312,6 +381,17 @@ export function getDbPath(): string | null {
 }
 
 export function saveDb(): Promise<void> {
+  if (pgStore) {
+    const target = pgStore;
+    const result = writeQueue.then(async () => {
+      if (dbState) await target.save(dbState as unknown as StateDoc);
+    });
+    // Same contract as SQLite: a failed write is logged, not thrown to the
+    // route (an unhandled rejection would crash the process). The next save
+    // retries every entity that is still unsynced.
+    writeQueue = result.catch(err => console.error('❌ [Warden DB] Postgres save failed:', err));
+    return writeQueue;
+  }
   writeQueue = writeQueue.then(async () => saveDbSync());
   return writeQueue;
 }

@@ -8,7 +8,7 @@ import express from 'express';
 import path from 'path';
 import cors from 'cors';
 import { createServer as createViteServer } from 'vite';
-import { initDb } from './server/db';
+import { initDbAsync, refreshDb } from './server/db';
 import { getJwtSecret } from './server/auth';
 import { apiRouter } from './server/routes';
 import { controlPlaneRouter } from './server/controlPlaneRoutes';
@@ -17,7 +17,7 @@ import { hybridCryptoRouter } from './server/hybridCryptoRoutes';
 
 async function startServer() {
   getJwtSecret();
-  initDb();
+  await initDbAsync();
   const app = express();
   const PORT = Number(process.env.PORT || 3000);
   app.use(cors({ origin: true, credentials: true }));
@@ -32,6 +32,8 @@ async function startServer() {
     next();
   });
   app.get('/api/health', (req, res) => res.json({ status: 'operational', service: 'WardenAI Zero-Trust Control Plane for Autonomous Agents', company: 'Creignificent LLC', enforcement_flow: 'Agent → WardenAI → Policy Decision → Human Review if Needed → Real Tool Execution → Audit Log', hybrid_crypto: process.env.WARDEN_HYBRID_CRYPTO_ENABLED === 'true' ? 'enabled' : 'disabled', timestamp: new Date().toISOString() }));
+  // Postgres: pull other instances' changes (kill switch, reviews) before each API request.
+  app.use('/api', (req, res, next) => { refreshDb().then(() => next(), err => { console.error('❌ [Warden DB] refresh failed:', err); res.status(503).json({ error: 'Database unavailable' }); }); });
   app.use('/api', opsGuardRouter);
   app.use('/api', hybridCryptoRouter);
   app.use('/api', controlPlaneRouter);

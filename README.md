@@ -24,7 +24,7 @@ WardenAI decides what autonomous agents may do, requires human approval for sens
 - API keys are developer-scoped and cannot perform owner/admin approvals.
 - All security-relevant events (admit, review, execute, kill) are written to the audit log (newest 2,000 entries kept).
 - Organization context requires membership; core control-plane, session, review and audit-log routes are scoped to the caller's organization. Other legacy routes are not yet re-verified for tenant isolation.
-- Store: a durable local SQLite file (`WARDEN_DB_PATH`, default `./data/warden.sqlite`). Production refuses to start if the path is under `/tmp` or not writable. It's single-instance; a hosted database is still needed for serverless or multi-instance tenant use (see `docs/HOSTED_DATABASE.md`).
+- Store: Postgres/Neon when `DATABASE_URL` is set (one row per entity, safe for several instances), otherwise a durable local SQLite file (`WARDEN_DB_PATH`, default `./data/warden.sqlite`, single-instance). Production without `DATABASE_URL` refuses to start unless `WARDEN_STORE=sqlite` is set. The Neon backend is code ready, not provisioned (see `docs/HOSTED_DATABASE.md`).
 
 ## VERIFY
 
@@ -122,6 +122,7 @@ DEMO_ADMIN_PASSWORD=a strong unique password
 DEMO_DEV_PASSWORD=a strong unique password
 APP_URL=https://your-domain.example
 NODE_ENV=production
+WARDEN_STORE=sqlite                             # single-instance SQLite in production (or set DATABASE_URL instead)
 WARDEN_DB_PATH=/var/lib/warden/warden.sqlite   # durable, writable, not under /tmp
 ```
 
@@ -137,11 +138,11 @@ Optional/future integrations use their own server-side secrets such as Stripe cr
 
 `vercel.json` builds the Vite frontend and `api/[...path].ts` exports the Express API as a Vercel Function.
 
-Important: state is stored in a local SQLite file at `WARDEN_DB_PATH` (default `./data/warden.sqlite`, using Node's built-in `node:sqlite`, Node 22.13+). It no longer falls back to `/tmp`. With `NODE_ENV=production` the server **refuses to start** if that path is under `/tmp` (or the OS temp dir) or isn't writable. On Vercel the only writable path is `/tmp`, so a production Vercel deployment will refuse to start until a hosted database replaces this layer. That's intentional: it fails closed instead of silently losing audit and kill state.
+Important: state is stored in a local SQLite file at `WARDEN_DB_PATH` (default `./data/warden.sqlite`, using Node's built-in `node:sqlite`, Node 22.13+). It no longer falls back to `/tmp`. With `NODE_ENV=production` the server **refuses to start** if that path is under `/tmp` (or the OS temp dir) or isn't writable. With `NODE_ENV=production` and no `DATABASE_URL`, it also refuses to start unless `WARDEN_STORE=sqlite` says single-instance SQLite is intended. On Vercel the only writable path is `/tmp`, so a production Vercel deployment needs `DATABASE_URL` (Neon/Postgres); without it the API returns 503. That's intentional: it fails closed instead of silently losing audit and kill state.
 
 Outside production, an unwritable default path falls back to a dev-only temp file with a warning, and an existing `data/warden-data.json` from older versions is migrated into SQLite once (the JSON file is left in place).
 
-Before production customer use on serverless or multiple instances, replace this layer with a hosted database such as Postgres/Neon/Turso and move long-lived OAuth credentials to an encrypted secret/credential store.
+With `DATABASE_URL` set, state is stored in Postgres (Neon or any Postgres) instead: one row per entity, versioned writes merged field by field, refreshed before each API request, so several instances don't overwrite each other (`docs/HOSTED_DATABASE.md`). This is code ready and tested against Postgres 17, but no Neon database is provisioned yet. Long-lived OAuth credentials still need an encrypted secret/credential store before production customer use.
 
 ## Current production boundary
 

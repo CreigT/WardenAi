@@ -78,7 +78,7 @@ function runDb(script: string, env: Record<string, string>, cwd: string) {
   const wrapped = `(async () => {\n${script}\n})().catch((e) => { console.error(String(e)); process.exit(1); });`;
   return spawnSync(tsx, ['-e', wrapped], {
     cwd,
-    env: { ...process.env, JWT_SECRET: 'test-warden-jwt-secret-32chars-min!!', ...env },
+    env: { ...process.env, DATABASE_URL: '', WARDEN_STORE: '', JWT_SECRET: 'test-warden-jwt-secret-32chars-min!!', ...env },
     encoding: 'utf-8'
   });
 }
@@ -113,11 +113,21 @@ test('audit entries and kill state survive a process restart', () => {
 test('production startup fails with a /tmp WARDEN_DB_PATH', () => {
   const r = runDb(
     `const { initDb } = await import(${JSON.stringify(dbModule)}); initDb();`,
-    { NODE_ENV: 'production', WARDEN_DB_PATH: '/tmp/warden-prod.sqlite', DEMO_ADMIN_PASSWORD: 'x-admin-pass', DEMO_DEV_PASSWORD: 'x-dev-pass' },
+    { NODE_ENV: 'production', WARDEN_STORE: 'sqlite', WARDEN_DB_PATH: '/tmp/warden-prod.sqlite', DEMO_ADMIN_PASSWORD: 'x-admin-pass', DEMO_DEV_PASSWORD: 'x-dev-pass' },
     process.cwd()
   );
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /temp directory/);
+});
+
+test('production startup fails closed without DATABASE_URL', () => {
+  const r = runDb(
+    `const { initDbAsync } = await import(${JSON.stringify(dbModule)}); await initDbAsync();`,
+    { NODE_ENV: 'production', DEMO_ADMIN_PASSWORD: 'x-admin-pass', DEMO_DEV_PASSWORD: 'x-dev-pass' },
+    process.cwd()
+  );
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /DATABASE_URL is required in production/);
 });
 
 test('legacy JSON dev data is migrated into SQLite and left in place', () => {

@@ -90,6 +90,25 @@ export function assertDurableStorePath(dbPath: string, env: Env = process.env): 
   }
 }
 
+export type StoreBackend = { kind: 'postgres'; url: string } | { kind: 'sqlite' };
+
+/**
+ * Picks the storage backend (fail closed):
+ * - DATABASE_URL set -> Postgres (Neon or any Postgres). The URL is validated by
+ *   pgStore.validateDatabaseUrl; production needs sslmode=require for a remote host.
+ * - DATABASE_URL unset in production -> refuse to start, unless WARDEN_STORE=sqlite
+ *   says single-instance SQLite is intended.
+ * - otherwise -> local SQLite (the default for development and tests).
+ */
+export function chooseBackend(env: Env = process.env): StoreBackend {
+  const url = env.DATABASE_URL?.trim();
+  if (url) return { kind: 'postgres', url };
+  if (isProduction(env) && env.WARDEN_STORE?.trim().toLowerCase() !== 'sqlite') {
+    throw new Error('DATABASE_URL is required in production. Set WARDEN_STORE=sqlite only for a deliberate single-instance SQLite deployment.');
+  }
+  return { kind: 'sqlite' };
+}
+
 /** Resolves the store path for this process, enforcing the production rules. */
 export function chooseDbPath(env: Env = process.env, cwd = process.cwd()): string {
   const dbPath = resolveDbPath(env, cwd);
