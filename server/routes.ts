@@ -32,6 +32,23 @@ export const apiRouter = Router();
 // Apply auth middleware to all api routes
 apiRouter.use(authenticate);
 
+/**
+ * Tenant scope for legacy routes: the caller's own organization only.
+ * A requested organization_id that differs from it is refused (403).
+ */
+function scopedOrgId(req: Request, res: Response, requested?: unknown): string | null {
+  const current = req.auth?.organization?.id || req.auth?.apiKey?.organization_id;
+  if (!current) {
+    res.status(401).json({ error: 'No active organization context found' });
+    return null;
+  }
+  if (typeof requested === 'string' && requested && requested !== current) {
+    res.status(403).json({ error: 'Forbidden: Access denied to foreign organization resource' });
+    return null;
+  }
+  return current;
+}
+
 // ==========================================
 // 1. AUTHENTICATION & PROFILE
 // ==========================================
@@ -742,16 +759,17 @@ apiRouter.put('/v1/policies/:id', requireAuth, async (req: Request, res: Respons
 apiRouter.post('/v1/sessions', async (req: Request, res: Response) => {
   const { project_id, organization_id, agent_id, name, metadata } = req.body;
   const store = db.get();
+  const orgId = scopedOrgId(req, res, organization_id);
+  if (!orgId) return;
 
-  const projId = project_id || req.auth?.apiKey?.project_id || store.projects[0]?.id;
-  const project = store.projects.find(p => p.id === projId);
+  const projId = project_id || req.auth?.apiKey?.project_id || store.projects.find(p => p.organization_id === orgId)?.id;
+  const project = store.projects.find(p => p.id === projId && p.organization_id === orgId);
 
   if (!project) {
     res.status(404).json({ error: 'Project not found' });
     return;
   }
 
-  const orgId = organization_id || project.organization_id;
   const sessionId = `sess_${crypto.randomUUID().substring(0, 10)}`;
   const now = new Date().toISOString();
 
@@ -789,13 +807,12 @@ apiRouter.post('/v1/sessions', async (req: Request, res: Response) => {
 apiRouter.get('/v1/sessions', (req: Request, res: Response) => {
   const store = db.get();
   const projectId = req.query.project_id as string;
-  const orgId = req.query.organization_id as string || req.auth?.organization?.id || req.auth?.apiKey?.organization_id;
+  const orgId = scopedOrgId(req, res, req.query.organization_id);
+  if (!orgId) return;
 
-  let sessions = store.sessions;
+  let sessions = store.sessions.filter(s => s.organization_id === orgId);
   if (projectId) {
     sessions = sessions.filter(s => s.project_id === projectId);
-  } else if (orgId) {
-    sessions = sessions.filter(s => s.organization_id === orgId);
   }
 
   res.json(sessions);
@@ -803,7 +820,9 @@ apiRouter.get('/v1/sessions', (req: Request, res: Response) => {
 
 apiRouter.get('/v1/sessions/:sessionId', (req: Request, res: Response) => {
   const store = db.get();
-  const session = store.sessions.find(s => s.id === req.params.sessionId);
+  const orgId = scopedOrgId(req, res);
+  if (!orgId) return;
+  const session = store.sessions.find(s => s.id === req.params.sessionId && s.organization_id === orgId);
   if (!session) {
     res.status(404).json({ error: 'Session not found' });
     return;
@@ -1014,13 +1033,15 @@ apiRouter.post('/v1/review', async (req: Request, res: Response) => {
   }
 
   const store = db.get();
-  const session = store.sessions.find(s => s.id === session_id);
+  const orgId = scopedOrgId(req, res);
+  if (!orgId) return;
+  const session = store.sessions.find(s => s.id === session_id && s.organization_id === orgId);
   if (!session) {
     res.status(404).json({ error: 'Session not found' });
     return;
   }
 
-  const action = store.actions.find(a => a.id === action_id);
+  const action = store.actions.find(a => a.id === action_id && a.session_id === session.id);
   const project = store.projects.find(p => p.id === session.project_id) || store.projects[0];
   let policy = store.policies.find(p => p.id === project?.active_policy_id) || store.policies[0];
 
@@ -1092,16 +1113,14 @@ apiRouter.post('/v1/review', async (req: Request, res: Response) => {
 
 apiRouter.get('/v1/audit-logs', (req: Request, res: Response) => {
   const store = db.get();
-  const orgId = req.query.organization_id as string || req.auth?.organization?.id || req.auth?.apiKey?.organization_id;
+  const orgId = scopedOrgId(req, res, req.query.organization_id);
+  if (!orgId) return;
   const projectId = req.query.project_id as string;
   const eventType = req.query.event_type as string;
   const decision = req.query.decision as string;
   const limit = parseInt(req.query.limit as string || '100', 10);
 
-  let logs = store.audit_logs;
-  if (orgId) {
-    logs = logs.filter(l => l.organization_id === orgId);
-  }
+  let logs = store.audit_logs.filter(l => l.organization_id === orgId);
   if (projectId) {
     logs = logs.filter(l => l.project_id === projectId);
   }

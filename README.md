@@ -22,8 +22,9 @@ WardenAI decides what autonomous agents may do, requires human approval for sens
 - Credentials remain server-side only. Agents never receive provider tokens.
 - Deny-by-default for unlisted tools. Explicit allowlist + forced REVIEW for sensitive actions (e.g. gmail.send).
 - API keys are developer-scoped and cannot perform owner/admin approvals.
-- All security-relevant events (admit, review, execute, kill) are written to the audit log.
-- Store: a durable local SQLite file (`WARDEN_DB_PATH`, default `./data/warden.sqlite`). Production refuses to start if the path is under `/tmp` or not writable. It's single-instance; a hosted database is still needed for serverless or multi-instance tenant use.
+- All security-relevant events (admit, review, execute, kill) are written to the audit log (newest 2,000 entries kept).
+- Organization context requires membership; core control-plane, session, review and audit-log routes are scoped to the caller's organization. Other legacy routes are not yet re-verified for tenant isolation.
+- Store: a durable local SQLite file (`WARDEN_DB_PATH`, default `./data/warden.sqlite`). Production refuses to start if the path is under `/tmp` or not writable. It's single-instance; a hosted database is still needed for serverless or multi-instance tenant use (see `docs/HOSTED_DATABASE.md`).
 
 ## VERIFY
 

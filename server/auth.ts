@@ -197,7 +197,10 @@ export function authenticate(req: Request, res: Response, next: NextFunction): v
           name: user.name,
           email_verified: user.email_verified
         },
-        organization: org,
+        // Tenant isolation: an organization (from the token or the
+        // X-Organization-Id header) becomes the active context only if the
+        // user is a member of it.
+        organization: member ? org : undefined,
         member
       };
       return next();
